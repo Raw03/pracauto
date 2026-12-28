@@ -130,7 +130,7 @@ HRM_PASS=
 
 Do not commit `.env` or credentials. The test files explicitly stop with a clear missing-credentials error when `HRM_USER` or `HRM_PASS` is absent.
 
-For GitHub Actions, store credentials in GitHub Actions secrets and map them to `HRM_USER` and `HRM_PASS` in the workflow. The current workflow does not reference credentials or pass them to the test process.
+For GitHub Actions, create `Demo`, `Test`, and `Staging` environments and define `BASE_URL`, `HRM_USER`, and `HRM_PASS` as environment secrets in each one. The workflow maps the selected environment's secrets into the test process. Demo runs validate the configured URL and compare credentials against the public Demo values without printing them.
 
 ## Playwright Configuration
 
@@ -143,8 +143,8 @@ The shared configuration:
 - Sets test timeout to 60 seconds
 - Sets Playwright assertion timeout to 10 seconds
 - Sets action timeout to 15 seconds and navigation timeout to 30 seconds
-- Captures a trace on first retry
-- Captures screenshots only on failure
+- Locally, captures a trace on first retry and screenshots only on failure
+- In CI, disables traces and screenshots to prevent credentials or page state from being saved in artifacts
 - Disables video recording
 - Uses `list` and HTML reports locally
 - Uses a blob reporter in CI
@@ -236,22 +236,22 @@ Local runs produce:
 - Screenshots for failed tests
 - Traces on the first retry
 
-The GitHub Actions workflow uploads `playwright-report/` as an artifact with a 30-day retention period.
+GitHub Actions merges shard blob reports into a single HTML report and uploads it with a 30-day retention period. CI reports contain test results but no screenshots or traces.
 
 ## GitHub Actions
 
-The workflow in `.github/workflows/playwright.yml` runs on pushes and pull requests targeting `main` or `master`. It:
+The workflow in `.github/workflows/playwright.yml` runs on pushes and pull requests targeting `main` or `master`, and supports manual runs with environment and runner-count selection. Pull requests use the Demo environment and one shard. It:
 
 1. Checks out the repository.
 2. Uses the latest available LTS Node.js release.
 3. Runs `npm ci`.
 4. Installs Playwright browsers and system dependencies.
-5. Runs `npx playwright test`.
-6. Uploads the Playwright report unless the job is cancelled.
+5. Validates environment secrets, then runs Playwright in dynamically configured shards.
+6. Merges shard reports and uploads one HTML report, including when tests fail.
 
 The job has a 60-minute timeout.
 
-Because the workflow does not currently map credential variables, add `BASE_URL`, `HRM_USER`, and `HRM_PASS` to the workflow or runner environment before running credential-dependent tests in CI.
+Fork pull requests skip credentialed tests because GitHub does not provide environment secrets to them. CI explicitly enables single-worker execution and does not save screenshots or traces.
 
 ## AI-Assisted Development
 

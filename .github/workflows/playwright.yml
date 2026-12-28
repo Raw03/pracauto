@@ -90,6 +90,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
+    env:
+      CI: 'true'
     environment:
       name: ${{ needs.prepare.outputs.target_environment }}
     permissions:
@@ -121,7 +123,7 @@ jobs:
           invalid=0
           echo "Selected GitHub environment: $TARGET_ENVIRONMENT"
           echo "GitHub event type: $EVENT_TYPE"
-          echo "Credential diagnostics enabled: $CREDENTIAL_DIAGNOSTICS"
+          echo "Capture-suppression mode: $CREDENTIAL_DIAGNOSTICS"
 
           for name in BASE_URL HRM_USER HRM_PASS; do
             value="${!name}"
@@ -132,7 +134,7 @@ jobs:
               echo "$name: present"
             fi
 
-            if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" && "$value" =~ [[:space:]] ]]; then
+            if [[ "$TARGET_ENVIRONMENT" == "Demo" && "$value" =~ [[:space:]] ]]; then
               echo "::error::$name contains unexpected whitespace or newline characters."
               invalid=1
             fi
@@ -150,25 +152,23 @@ jobs:
             invalid=1
           fi
 
-          if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" ]]; then
-            if [[ "$TARGET_ENVIRONMENT" != "Demo" ]]; then
-              echo "::error::Credential diagnostics require the Demo environment."
-              invalid=1
+          if [[ "$TARGET_ENVIRONMENT" == "Demo" ]]; then
+            if [[ "$BASE_URL" == "$EXPECTED_DEMO_URL" ]]; then
+              echo "Demo BASE_URL comparison: match"
             else
-              if [[ "$BASE_URL" == "$EXPECTED_DEMO_URL" ]]; then
-                echo "Demo BASE_URL comparison: match"
-              else
-                echo "::error::Demo BASE_URL comparison: mismatch."
-                invalid=1
-              fi
-
-              if [[ "$HRM_USER" == "$EXPECTED_DEMO_USERNAME" && "$HRM_PASS" == "$EXPECTED_DEMO_PASSWORD" ]]; then
-                echo "Demo credentials comparison: match"
-              else
-                echo "::error::Demo credentials comparison: mismatch."
-                invalid=1
-              fi
+              echo "::error::Demo BASE_URL comparison: mismatch."
+              invalid=1
             fi
+
+            if [[ "$HRM_USER" == "$EXPECTED_DEMO_USERNAME" && "$HRM_PASS" == "$EXPECTED_DEMO_PASSWORD" ]]; then
+              echo "Demo credentials comparison: match"
+            else
+              echo "::error::Demo credentials comparison: mismatch."
+              invalid=1
+            fi
+          elif [[ "$CREDENTIAL_DIAGNOSTICS" == "true" ]]; then
+            echo "::error::Credential diagnostics require the Demo environment."
+            invalid=1
           fi
 
           exit "$invalid"
@@ -211,6 +211,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download shard blob reports
         id: download
         continue-on-error: true
@@ -232,10 +235,6 @@ jobs:
       - name: Require shard report inputs
         if: steps.report_inputs.outputs.available != 'true'
         run: exit 1
-      - uses: actions/checkout@v4
-        if: steps.report_inputs.outputs.available == 'true'
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@v4
         if: steps.report_inputs.outputs.available == 'true'
         with:

@@ -6,6 +6,8 @@ dotenv.config();
 
 const credentialDiagnostics =
   process.env.CREDENTIAL_DIAGNOSTICS === 'true';
+const captureFailureArtifacts =
+  !process.env.CI && !credentialDiagnostics;
 
 export default defineConfig({
 
@@ -36,9 +38,9 @@ export default defineConfig({
 
     headless: true,
 
-    trace: credentialDiagnostics ? 'off' : 'on-first-retry',
+    trace: captureFailureArtifacts ? 'on-first-retry' : 'off',
 
-    screenshot: credentialDiagnostics ? 'off' : 'only-on-failure',
+    screenshot: captureFailureArtifacts ? 'only-on-failure' : 'off',
 
     video: 'off',
 
