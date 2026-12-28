@@ -24,6 +24,11 @@ on:
           - '3'
         default: '1'
         required: true
+      credential_diagnostics:
+        description: Temporarily validate Demo credential injection without collecting test artifacts
+        type: boolean
+        default: false
+        required: true
 
 permissions:
   contents: read
@@ -43,6 +48,7 @@ jobs:
         env:
           TARGET_ENVIRONMENT: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'Demo' }}
           RUNNER_COUNT: ${{ github.event_name == 'workflow_dispatch' && inputs.parallel_runners || '1' }}
+          CREDENTIAL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.credential_diagnostics }}
         run: |
           case "$TARGET_ENVIRONMENT" in
             Demo|Test|Staging) ;;
@@ -59,6 +65,11 @@ jobs:
               exit 1
               ;;
           esac
+
+          if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" && "$RUNNER_COUNT" != "1" ]]; then
+            echo "::error::Credential diagnostics require exactly one runner."
+            exit 1
+          fi
 
           shard_matrix='['
           for ((shard = 1; shard <= RUNNER_COUNT; shard++)); do
@@ -96,15 +107,33 @@ jobs:
           node-version: lts/*
       - name: Validate environment configuration
         env:
+          TARGET_ENVIRONMENT: ${{ needs.prepare.outputs.target_environment }}
+          EVENT_TYPE: ${{ github.event_name }}
+          CREDENTIAL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.credential_diagnostics }}
           BASE_URL: ${{ secrets.BASE_URL }}
           HRM_USER: ${{ secrets.HRM_USER }}
           HRM_PASS: ${{ secrets.HRM_PASS }}
+          EXPECTED_DEMO_URL: https://opensource-demo.orangehrmlive.com
+          EXPECTED_DEMO_USERNAME: admin
+          EXPECTED_DEMO_PASSWORD: admin123
         run: |
           set -euo pipefail
           invalid=0
+          echo "Selected GitHub environment: $TARGET_ENVIRONMENT"
+          echo "GitHub event type: $EVENT_TYPE"
+          echo "Credential diagnostics enabled: $CREDENTIAL_DIAGNOSTICS"
+
           for name in BASE_URL HRM_USER HRM_PASS; do
-            if [[ -z "${!name}" ]]; then
+            value="${!name}"
+            if [[ -z "$value" ]]; then
               echo "::error::Required GitHub Environment secret $name is missing."
+              invalid=1
+            else
+              echo "$name: present"
+            fi
+
+            if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" && "$value" =~ [[:space:]] ]]; then
+              echo "::error::$name contains unexpected whitespace or newline characters."
               invalid=1
             fi
           done
@@ -121,6 +150,27 @@ jobs:
             invalid=1
           fi
 
+          if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" ]]; then
+            if [[ "$TARGET_ENVIRONMENT" != "Demo" ]]; then
+              echo "::error::Credential diagnostics require the Demo environment."
+              invalid=1
+            else
+              if [[ "$BASE_URL" == "$EXPECTED_DEMO_URL" ]]; then
+                echo "Demo BASE_URL comparison: match"
+              else
+                echo "::error::Demo BASE_URL comparison: mismatch."
+                invalid=1
+              fi
+
+              if [[ "$HRM_USER" == "$EXPECTED_DEMO_USERNAME" && "$HRM_PASS" == "$EXPECTED_DEMO_PASSWORD" ]]; then
+                echo "Demo credentials comparison: match"
+              else
+                echo "::error::Demo credentials comparison: mismatch."
+                invalid=1
+              fi
+            fi
+          fi
+
           exit "$invalid"
       - name: Install dependencies
         run: npm ci
@@ -131,9 +181,10 @@ jobs:
           BASE_URL: ${{ secrets.BASE_URL }}
           HRM_USER: ${{ secrets.HRM_USER }}
           HRM_PASS: ${{ secrets.HRM_PASS }}
+          CREDENTIAL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.credential_diagnostics }}
         run: npx playwright test --shard=${{ matrix.shard }}/${{ needs.prepare.outputs.shard_count }}
       - name: Upload shard blob report
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.credential_diagnostics != true) }}
         uses: actions/upload-artifact@v4
         with:
           name: blob-report-${{ matrix.shard }}
@@ -155,7 +206,7 @@ jobs:
     needs:
       - prepare
       - test
-    if: ${{ always() && needs.prepare.result == 'success' && needs.test.result != 'skipped' }}
+    if: ${{ always() && needs.prepare.result == 'success' && needs.test.result != 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.credential_diagnostics != true) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -4,6 +4,9 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+const credentialDiagnostics =
+  process.env.CREDENTIAL_DIAGNOSTICS === 'true';
+
 export default defineConfig({
 
   testDir: './tests',
@@ -22,18 +25,20 @@ export default defineConfig({
     timeout: 10000,
   },
 
-  reporter: process.env.CI
-    ? [['blob']]
-    : [['list'], ['html', { open: 'never' }]],
+  reporter: credentialDiagnostics
+    ? [['list']]
+    : process.env.CI
+      ? [['blob']]
+      : [['list'], ['html', { open: 'never' }]],
 
   use: {
     baseURL: process.env.BASE_URL,
 
     headless: true,
 
-    trace: 'on-first-retry',
+    trace: credentialDiagnostics ? 'off' : 'on-first-retry',
 
-    screenshot: 'only-on-failure',
+    screenshot: credentialDiagnostics ? 'off' : 'only-on-failure',
 
     video: 'off',
 
