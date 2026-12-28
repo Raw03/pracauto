@@ -1,0 +1,31 @@
+{
+  "name": "orangehrm-playwright",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+
+"test": "playwright test",
+  "test:e2e": "playwright test tests/e2e",
+  "test:headed": "playwright test --headed",
+  "test:ui": "playwright test --ui",
+  "test:debug": "playwright test --debug",
+  "test:serial": "playwright test --workers=1",
+  "test:parallel": "playwright test --workers=3",
+  "test:admin": "playwright test tests/e2e/01-add-admin.spec.ts",
+  "test:recruitment": "playwright test tests/e2e/02-add-recruitment.spec.ts",
+  "test:claim": "playwright test tests/e2e/03-claim-workflow.spec.ts",
+  "report": "playwright show-report",
+  "test:list": "playwright test --list"
+
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "dotenv": "^18.0.10"
+  }
+}
