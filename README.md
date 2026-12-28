@@ -130,7 +130,7 @@ HRM_PASS=
 
 Do not commit `.env` or credentials. The test files explicitly stop with a clear missing-credentials error when `HRM_USER` or `HRM_PASS` is absent.
 
-For GitHub Actions, create `Demo`, `Test`, and `Staging` environments and define `BASE_URL`, `HRM_USER`, and `HRM_PASS` as environment secrets in each one. The workflow maps the selected environment's secrets into the test process. Demo runs validate the configured URL and compare credentials against the public Demo values without printing them.
+For GitHub Actions, create `Demo`, `Test`, and `Staging` environments and define `BASE_URL`, `HRM_USER`, and `HRM_PASS` as environment secrets in each one. The workflow maps the selected environment's secrets into the test process. All runs check that required values are present and `BASE_URL` is valid. The optional manual credential-diagnostics mode additionally compares Demo configuration with the public Demo values, reporting only match or mismatch.
 
 ## Playwright Configuration
 

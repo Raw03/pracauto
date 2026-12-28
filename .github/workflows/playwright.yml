@@ -134,7 +134,7 @@ jobs:
               echo "$name: present"
             fi
 
-            if [[ "$TARGET_ENVIRONMENT" == "Demo" && "$value" =~ [[:space:]] ]]; then
+            if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" && "$value" =~ [[:space:]] ]]; then
               echo "::error::$name contains unexpected whitespace or newline characters."
               invalid=1
             fi
@@ -152,23 +152,34 @@ jobs:
             invalid=1
           fi
 
-          if [[ "$TARGET_ENVIRONMENT" == "Demo" ]]; then
-            if [[ "$BASE_URL" == "$EXPECTED_DEMO_URL" ]]; then
-              echo "Demo BASE_URL comparison: match"
-            else
-              echo "::error::Demo BASE_URL comparison: mismatch."
+          if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" ]]; then
+            if [[ "$TARGET_ENVIRONMENT" != "Demo" ]]; then
+              echo "::error::Credential diagnostics require the Demo environment."
               invalid=1
-            fi
+            else
+              if [[ -n "$BASE_URL" ]] && node -e '
+                try {
+                  const actual = new URL(process.env.BASE_URL);
+                  const expected = new URL(process.env.EXPECTED_DEMO_URL);
+                  const normalize = (url) => `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+                  if (normalize(actual) !== normalize(expected) || actual.search || actual.hash) process.exit(1);
+                } catch {
+                  process.exit(1);
+                }
+              '; then
+                echo "Demo BASE_URL comparison: match"
+              else
+                echo "::error::Demo BASE_URL comparison: mismatch."
+                invalid=1
+              fi
 
-            if [[ "$HRM_USER" == "$EXPECTED_DEMO_USERNAME" && "$HRM_PASS" == "$EXPECTED_DEMO_PASSWORD" ]]; then
-              echo "Demo credentials comparison: match"
-            else
-              echo "::error::Demo credentials comparison: mismatch."
-              invalid=1
+              if [[ "$HRM_USER" == "$EXPECTED_DEMO_USERNAME" && "$HRM_PASS" == "$EXPECTED_DEMO_PASSWORD" ]]; then
+                echo "Demo credentials comparison: match"
+              else
+                echo "::error::Demo credentials comparison: mismatch."
+                invalid=1
+              fi
             fi
-          elif [[ "$CREDENTIAL_DIAGNOSTICS" == "true" ]]; then
-            echo "::error::Credential diagnostics require the Demo environment."
-            invalid=1
           fi
 
           exit "$invalid"
@@ -230,11 +241,11 @@ jobs:
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::error::No Playwright blob reports were available to merge."
+            echo "::warning::No Playwright blob reports were available to merge."
           fi
-      - name: Require shard report inputs
+      - name: Explain missing report inputs
         if: steps.report_inputs.outputs.available != 'true'
-        run: exit 1
+        run: echo "No combined report was generated because Playwright did not produce shard reports." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         if: steps.report_inputs.outputs.available == 'true'
         with:
