@@ -41,4 +41,20 @@ export const test = base.extend<MyFixtures>({
 
 });
 
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.errors.length === 0 || page.isClosed()) {
+    return;
+  }
+
+  await page
+    .locator('input[type="password"], input[placeholder="Username"]')
+    .evaluateAll((inputs) => {
+      for (const input of inputs) {
+        if (input instanceof HTMLInputElement) {
+          input.value = '';
+        }
+      }
+    });
+});
+
 export { expect } from '@playwright/test';

@@ -4,24 +4,263 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target GitHub environment
+        type: choice
+        options:
+          - Demo
+          - Test
+          - Staging
+        default: Demo
+        required: true
+      parallel_runners:
+        description: Number of Playwright shard runners
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+        default: '1'
+        required: true
+      credential_diagnostics:
+        description: Temporarily validate Demo credential injection without collecting test artifacts
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
 jobs:
+  prepare:
+    name: Prepare shard matrix
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      shard_matrix: ${{ steps.matrix.outputs.shard_matrix }}
+      shard_count: ${{ steps.matrix.outputs.shard_count }}
+      target_environment: ${{ steps.matrix.outputs.target_environment }}
+    steps:
+      - name: Build selected shard matrix
+        id: matrix
+        env:
+          TARGET_ENVIRONMENT: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'Demo' }}
+          RUNNER_COUNT: ${{ github.event_name == 'workflow_dispatch' && inputs.parallel_runners || '1' }}
+          CREDENTIAL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.credential_diagnostics }}
+        run: |
+          case "$TARGET_ENVIRONMENT" in
+            Demo|Test|Staging) ;;
+            *)
+              echo "::error::Unsupported target environment."
+              exit 1
+              ;;
+          esac
+
+          case "$RUNNER_COUNT" in
+            1|2|3) ;;
+            *)
+              echo "::error::Runner count must be 1, 2, or 3."
+              exit 1
+              ;;
+          esac
+
+          if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" && "$RUNNER_COUNT" != "1" ]]; then
+            echo "::error::Credential diagnostics require exactly one runner."
+            exit 1
+          fi
+
+          shard_matrix='['
+          for ((shard = 1; shard <= RUNNER_COUNT; shard++)); do
+            if (( shard > 1 )); then
+              shard_matrix+=','
+            fi
+            shard_matrix+="$shard"
+          done
+          shard_matrix+=']'
+
+          echo "shard_matrix=$shard_matrix" >> "$GITHUB_OUTPUT"
+          echo "shard_count=$RUNNER_COUNT" >> "$GITHUB_OUTPUT"
+          echo "target_environment=$TARGET_ENVIRONMENT" >> "$GITHUB_OUTPUT"
+
   test:
+    name: Playwright shard ${{ matrix.shard }}/${{ needs.prepare.outputs.shard_count }}
+    needs: prepare
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
+    env:
+      CI: 'true'
+    environment:
+      name: ${{ needs.prepare.outputs.target_environment }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.shard_matrix) }}
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: lts/*
-    - name: Install dependencies
-      run: npm ci
-    - name: Install Playwright Browsers
-      run: npx playwright install --with-deps
-    - name: Run Playwright tests
-      run: npx playwright test
-    - uses: actions/upload-artifact@v4
-      if: ${{ !cancelled() }}
-      with:
-        name: playwright-report
-        path: playwright-report/
-        retention-days: 30
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - name: Validate environment configuration
+        env:
+          TARGET_ENVIRONMENT: ${{ needs.prepare.outputs.target_environment }}
+          EVENT_TYPE: ${{ github.event_name }}
+          CREDENTIAL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.credential_diagnostics }}
+          BASE_URL: ${{ secrets.BASE_URL }}
+          HRM_USER: ${{ secrets.HRM_USER }}
+          HRM_PASS: ${{ secrets.HRM_PASS }}
+          EXPECTED_DEMO_URL: https://opensource-demo.orangehrmlive.com
+          EXPECTED_DEMO_USERNAME: admin
+          EXPECTED_DEMO_PASSWORD: admin123
+        run: |
+          set -euo pipefail
+          invalid=0
+          echo "Selected GitHub environment: $TARGET_ENVIRONMENT"
+          echo "GitHub event type: $EVENT_TYPE"
+          echo "Capture-suppression mode: $CREDENTIAL_DIAGNOSTICS"
+
+          for name in BASE_URL HRM_USER HRM_PASS; do
+            value="${!name}"
+            if [[ -z "$value" ]]; then
+              echo "::error::Required GitHub Environment secret $name is missing."
+              invalid=1
+            else
+              echo "$name: present"
+            fi
+
+            if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" && "$value" =~ [[:space:]] ]]; then
+              echo "::error::$name contains unexpected whitespace or newline characters."
+              invalid=1
+            fi
+          done
+
+          if [[ -n "$BASE_URL" ]] && ! node -e '
+            try {
+              const url = new URL(process.env.BASE_URL);
+              if (!["http:", "https:"].includes(url.protocol)) process.exit(1);
+            } catch {
+              process.exit(1);
+            }
+          '; then
+            echo "::error::BASE_URL must be a valid HTTP or HTTPS URL."
+            invalid=1
+          fi
+
+          if [[ "$CREDENTIAL_DIAGNOSTICS" == "true" ]]; then
+            if [[ "$TARGET_ENVIRONMENT" != "Demo" ]]; then
+              echo "::error::Credential diagnostics require the Demo environment."
+              invalid=1
+            else
+              if [[ -n "$BASE_URL" ]] && node -e '
+                try {
+                  const actual = new URL(process.env.BASE_URL);
+                  const expected = new URL(process.env.EXPECTED_DEMO_URL);
+                  const normalize = (url) => `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+                  if (normalize(actual) !== normalize(expected) || actual.search || actual.hash) process.exit(1);
+                } catch {
+                  process.exit(1);
+                }
+              '; then
+                echo "Demo BASE_URL comparison: match"
+              else
+                echo "::error::Demo BASE_URL comparison: mismatch."
+                invalid=1
+              fi
+
+              if [[ "$HRM_USER" == "$EXPECTED_DEMO_USERNAME" && "$HRM_PASS" == "$EXPECTED_DEMO_PASSWORD" ]]; then
+                echo "Demo credentials comparison: match"
+              else
+                echo "::error::Demo credentials comparison: mismatch."
+                invalid=1
+              fi
+            fi
+          fi
+
+          exit "$invalid"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install Playwright Browsers
+        run: npx playwright install --with-deps
+      - name: Run Playwright tests
+        env:
+          BASE_URL: ${{ secrets.BASE_URL }}
+          HRM_USER: ${{ secrets.HRM_USER }}
+          HRM_PASS: ${{ secrets.HRM_PASS }}
+          CREDENTIAL_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.credential_diagnostics }}
+        run: npx playwright test --shard=${{ matrix.shard }}/${{ needs.prepare.outputs.shard_count }}
+      - name: Upload shard blob report
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.credential_diagnostics != true) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: blob-report/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  fork-pr:
+    name: Fork PR - credentialed E2E tests skipped
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Explain secure test skip
+        run: echo "Credentialed E2E tests are skipped for fork pull requests because GitHub does not provide environment secrets to them." >> "$GITHUB_STEP_SUMMARY"
+
+  merge-report:
+    name: Merge Playwright reports
+    needs:
+      - prepare
+      - test
+    if: ${{ always() && needs.prepare.result == 'success' && needs.test.result != 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.credential_diagnostics != true) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download shard blob reports
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: blob-report-*
+          path: all-blob-reports
+          merge-multiple: true
+      - name: Check for blob report files
+        id: report_inputs
+        if: always()
+        run: |
+          if [[ -d all-blob-reports ]] && find all-blob-reports -type f -name '*.zip' -print -quit | grep -q .; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No Playwright blob reports were available to merge."
+          fi
+      - name: Explain missing report inputs
+        if: steps.report_inputs.outputs.available != 'true'
+        run: echo "No combined report was generated because Playwright did not produce shard reports." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@v4
+        if: steps.report_inputs.outputs.available == 'true'
+        with:
+          node-version: lts/*
+      - name: Install dependencies
+        if: steps.report_inputs.outputs.available == 'true'
+        run: npm ci
+      - name: Generate combined HTML report
+        if: steps.report_inputs.outputs.available == 'true'
+        run: npx playwright merge-reports --reporter=html all-blob-reports
+      - name: Upload combined HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          if-no-files-found: ignore
+          retention-days: 30
